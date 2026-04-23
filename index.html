@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>AIPF SYS - Pilot Fatigue Detection</title>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/dashboard.css">
+  
+  <!-- MediaPipe -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+  
+  <!-- TF.js -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js"></script>
+  
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  
+  <!-- PapaParse -->
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+</head>
+<body>
+  <div class="top-bar">
+    <div class="logo">[AIPF·SYS] <span class="live-indicator">● LIVE</span></div>
+    <div class="clock" id="clock">00:00:00</div>
+    <div class="session-timer">Session: <span id="sessionTime">00:00:00</span></div>
+    <div class="status-indicator" id="topStatus">NORMAL ▼</div>
+  </div>
+
+  <div id="alertBanner" class="alert-banner" style="display: none;"></div>
+
+  <div class="main-container">
+    <!-- LEFT PANEL -->
+    <div class="panel left-panel">
+      <h2>PILOT MONITOR</h2>
+      <div class="webcam-container">
+        <video id="webcam" autoplay playsinline></video>
+        <canvas id="faceCanvas"></canvas>
+      </div>
+      <div class="metrics-grid">
+        <div class="metric-box">
+          <span class="label">EAR</span>
+          <span class="value" id="valEAR">0.00</span>
+          <div class="bar-container"><div class="bar" id="barEAR"></div></div>
+        </div>
+        <div class="metric-box">
+          <span class="label">PERCLOS</span>
+          <span class="value" id="valPERCLOS">0%</span>
+          <div class="bar-container"><div class="bar" id="barPERCLOS"></div></div>
+        </div>
+        <div class="metric-box">
+          <span class="label">Blink Rate</span>
+          <span class="value" id="valBlink">0 /min</span>
+        </div>
+        <div class="metric-box">
+          <span class="label">Head Pitch</span>
+          <span class="value" id="valPitch">0.0°</span>
+        </div>
+      </div>
+      <div class="sqi-container">
+        <span class="label">Signal Quality</span>
+        <div class="bar-container"><div class="bar" id="barSQI" style="width:100%"></div></div>
+        <span class="value" id="valSQI">100%</span>
+      </div>
+    </div>
+
+    <!-- CENTER PANEL -->
+    <div class="panel center-panel">
+      <h2>LIVE CHARTS</h2>
+      <div class="chart-container">
+        <h3>FATIGUE SCORE (0-1)</h3>
+        <canvas id="scoreChart"></canvas>
+      </div>
+      <div class="chart-container">
+        <h3>HRV STREAM (RMSSD & HR)</h3>
+        <canvas id="hrvChart"></canvas>
+      </div>
+      <div class="chart-container">
+        <h3>EDA STREAM</h3>
+        <canvas id="edaChart"></canvas>
+      </div>
+    </div>
+
+    <!-- RIGHT PANEL -->
+    <div class="panel right-panel">
+      <h2>PHYSIO METRICS</h2>
+      <div class="physio-grid">
+        <div class="metric-item"><span class="label">HR:</span> <span class="value" id="valHR">-- bpm</span></div>
+        <div class="metric-item"><span class="label">RMSSD:</span> <span class="value" id="valRMSSD">-- ms</span></div>
+        <div class="metric-item"><span class="label">LF/HF:</span> <span class="value" id="valLFHF">--</span></div>
+        <div class="metric-item"><span class="label">EDA:</span> <span class="value" id="valEDA">-- µS</span></div>
+      </div>
+
+      <div class="controls-section">
+        <h3>DATASET MODE</h3>
+        <select id="datasetSelect">
+          <option value="data/physio_alert.csv">Alert Dataset</option>
+          <option value="data/physio_mild.csv">Mild Dataset</option>
+          <option value="data/physio_severe.csv">Severe Dataset</option>
+          <option value="data/flight_8h.csv">8-Hour Flight</option>
+        </select>
+        
+        <div class="btn-group">
+          <button id="btnStart" class="btn primary">▶ START SESSION</button>
+          <button id="btnPause" class="btn secondary">⏸ PAUSE</button>
+          <button id="btnExport" class="btn outline">↓ EXPORT CSV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scripts -->
+  <script src="js/config.js"></script>
+  <script src="js/layer1_acquisition.js"></script>
+  <script src="js/layer2_preprocessing.js"></script>
+  <script src="js/layer3_features.js"></script>
+  <script src="js/layer4_fusion.js"></script>
+  <script src="js/layer5_classifier.js"></script>
+  <script src="js/layer6_alert.js"></script>
+  <script src="js/dashboard.js"></script>
+  <script src="js/recorder.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
