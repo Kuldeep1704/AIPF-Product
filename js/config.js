@@ -17,5 +17,6 @@ const CONFIG = {
     eda:      { alert_ref: 3.8, severe_ref:11.5,direction: 'pos' },
     ear:      { alert_ref: 0.32,severe_ref:0.10,direction: 'neg' },
     perclos:  { alert_ref: 10,  severe_ref: 55, direction: 'pos' },
+    mar:      { alert_ref: 0.1, severe_ref: 0.6, direction: 'pos' } // High MAR = Yawning
   }
 };

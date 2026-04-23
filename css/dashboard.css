@@ -45,6 +45,20 @@ body {
 
 @keyframes flash { 0% { background-color: rgba(232,64,64,0.2); } 50% { background-color: rgba(232,64,64,0.5); } 100% { background-color: rgba(232,64,64,0.2); } }
 
+.huge-alert {
+  font-family: 'Space Mono', monospace;
+  font-size: 1.8rem;
+  font-weight: bold;
+  text-align: center;
+  padding: 15px;
+  border-radius: 8px;
+  margin-bottom: 20px;
+  background-color: var(--bg-panel);
+  color: var(--text-muted);
+  border: 1px solid #1f2937;
+  transition: all 0.3s ease;
+}
+
 .main-container {
   display: flex;
   flex: 1;
@@ -73,7 +87,7 @@ h3 { font-size: 0.9rem; color: var(--text-muted); margin-bottom: 10px; }
 .webcam-container {
   position: relative;
   width: 100%;
-  aspect-ratio: 16/9;
+  aspect-ratio: 4/3;
   background: #000;
   border-radius: 4px;
   overflow: hidden;

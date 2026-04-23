@@ -1,8 +1,9 @@
-let acquisition, preprocessor, extractor, fusion, classifier, alertSys, dashboard, recorder;
+let acquisition, preprocessor, extractor, fusion, classifier, alertSys, dashboard, recorder, rppg;
 let isRunning = false;
 let sessionStartTime = null;
 let sessionTimer = null;
-let lastPhysio = {};
+let livePhysio = { hr: 0, rmssd: 0 };
+let videoElement;
 
 async function init() {
     acquisition = new DataAcquisition();
@@ -13,26 +14,24 @@ async function init() {
     alertSys = new AlertSystem();
     dashboard = new Dashboard();
     recorder = new FlightRecorder();
+    rppg = new RPPGExtractor();
 
     dashboard.initCharts();
     
-    // Defer AudioContext init until user gesture
     document.body.addEventListener('click', () => {
       if (!alertSys.audioCtx) alertSys.initAudio();
     }, { once: true });
     
     await classifier.loadModel();
     
-    // Set up camera
-    const videoElement = document.getElementById('webcam');
-    
     acquisition.frameCallback = (results, ts) => {
+        if (!isRunning) return;
+        
         const preprocessed = preprocessor.processLandmarks(results.multiFaceLandmarks);
         if (!preprocessed) return;
         
-        // Ensure result has right format for extractor
         const extResult = extractor.update(results, ts);
-        extResult.sqi = preprocessed.sqi * 100; // Update SQI
+        extResult.sqi = preprocessed.sqi * 100;
         
         document.getElementById('valEAR').innerText = extResult.ear.toFixed(2);
         document.getElementById('valPERCLOS').innerText = extResult.perclos.toFixed(0) + '%';
@@ -44,70 +43,85 @@ async function init() {
         document.getElementById('barPERCLOS').style.width = Math.min(100, extResult.perclos) + '%';
         document.getElementById('barSQI').style.width = extResult.sqi + '%';
 
-        // Fusion
-        const fusionResult = fusion.fuse(extResult, lastPhysio, ts);
-        const finalScore = classifier.predict(fusionResult.fused_vec, fusionResult.score);
-        
-        fusionResult.score = finalScore;
-        alertSys.update(fusionResult, extResult, lastPhysio);
-        dashboard.updateCharts(finalScore, lastPhysio);
-        recorder.log({ ...extResult, ...lastPhysio, score: finalScore, state: fusionResult.state });
-    };
+        // Extract Live HR via rPPG (Pass head_pitch for motion noise rejection)
+        livePhysio = rppg.extractHeartRate(videoElement, results.multiFaceLandmarks, ts, extResult.head_pitch);
+        document.getElementById('valHR').innerText = livePhysio.hr.toFixed(1) + ' bpm';
+        document.getElementById('valRMSSD').innerText = livePhysio.rmssd.toFixed(1) + ' ms';
 
-    acquisition.physioCallback = (physio) => {
-        lastPhysio = physio;
-        document.getElementById('valHR').innerText = physio.hr?.toFixed(1) + ' bpm';
-        document.getElementById('valRMSSD').innerText = physio.rmssd?.toFixed(1) + ' ms';
-        document.getElementById('valLFHF').innerText = physio.lf_hf?.toFixed(2);
-        document.getElementById('valEDA').innerText = physio.eda?.toFixed(1) + ' µS';
+        // Draw Interactive Landmarks and rPPG Box
+        const canvasElement = document.getElementById('faceCanvas');
+        if (canvasElement.width !== canvasElement.clientWidth) {
+            canvasElement.width = canvasElement.clientWidth;
+            canvasElement.height = canvasElement.clientHeight;
+        }
+        const canvasCtx = canvasElement.getContext('2d');
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        
+        if (results.multiFaceLandmarks) {
+          for (const landmarks of results.multiFaceLandmarks) {
+            
+            // Draw forehead rPPG scanning box
+            const face = landmarks;
+            const top = face[10].y * canvasElement.height;
+            const bottom = face[9].y * canvasElement.height;
+            const left = face[67].x * canvasElement.width;
+            const right = face[297].x * canvasElement.width;
+            
+            canvasCtx.strokeStyle = 'rgba(245, 166, 35, 0.5)';
+            canvasCtx.lineWidth = 2;
+            canvasCtx.strokeRect(left, top, right - left, bottom - top);
+
+            for (let i = 0; i < landmarks.length; i++) {
+              const lm = landmarks[i];
+              canvasCtx.beginPath();
+              canvasCtx.arc(lm.x * canvasElement.width, lm.y * canvasElement.height, 1, 0, 2 * Math.PI);
+              if (extractor.LEFT_EYE.includes(i) || extractor.RIGHT_EYE.includes(i)) {
+                canvasCtx.fillStyle = '#f5a623';
+              } else {
+                canvasCtx.fillStyle = '#00d4aa';
+              }
+              canvasCtx.fill();
+            }
+          }
+        }
+
+        // Multimodal Fusion
+        const fusionResult = fusion.fuse(extResult, livePhysio, ts);
+        
+        if (fusionResult.state !== 'calibrating') {
+            const finalScore = classifier.predict(fusionResult.fused_vec, fusionResult.score);
+            fusionResult.score = finalScore;
+            dashboard.updateCharts(finalScore, livePhysio);
+            recorder.log({ ...extResult, ...livePhysio, score: finalScore, state: fusionResult.state });
+        }
+        
+        alertSys.updateUI(fusionResult.state, fusionResult.score, fusionResult.calibTimeLeft);
     };
 
     await acquisition.initFaceMesh();
+    videoElement = await acquisition.initCamera();
     
-    const cameraStream = await acquisition.initCamera();
-    if(window.Camera) {
-      const camera = new Camera(videoElement, {
-        onFrame: async () => {
-          if (!isRunning) return;
-          await acquisition.faceMesh.send({image: videoElement});
-        },
-        width: 1280,
-        height: 720
-      });
-      camera.start();
-    } else {
-        console.error("MediaPipe Camera util not found");
+    // Native requestAnimationFrame loop instead of MediaPipe Camera utility
+    async function processFrame() {
+        if (videoElement.readyState >= 2 && isRunning) {
+            await acquisition.faceMesh.send({image: videoElement});
+        }
+        requestAnimationFrame(processFrame);
     }
+    processFrame(); // Initialize the loop
 
-    // Clock
     setInterval(() => {
         document.getElementById('clock').innerText = new Date().toLocaleTimeString();
     }, 1000);
 
-    // Bind controls
     document.getElementById('btnStart').onclick = async () => {
         if (!isRunning) {
-            // Init audio if needed
             if (!alertSys.audioCtx) alertSys.initAudio();
 
-            // Load dataset
-            const datasetPath = document.getElementById('datasetSelect').value;
-            try {
-                const response = await fetch(datasetPath);
-                if (response.ok) {
-                    const text = await response.text();
-                    acquisition.loadPhysioDataset(text);
-                } else {
-                    console.error("Failed to load dataset. Please ensure the CSVs are generated or running from a local server.");
-                    alert("Dataset could not be loaded. Please ensure python/03_generate_csv.py was run and you are serving via HTTP.");
-                }
-            } catch (e) {
-                console.error("Error loading dataset", e);
-            }
-
-            acquisition.startPhysioPlayback();
-            fusion.startCalibration(performance.now());
+            fusion.startCalibration(10000); // 10 second calibration phase
             isRunning = true;
+            videoElement.play(); 
+            
             sessionStartTime = Date.now();
             sessionTimer = setInterval(() => {
                 const diff = new Date(Date.now() - sessionStartTime);
@@ -118,39 +132,63 @@ async function init() {
             document.getElementById('btnStart').classList.replace('primary', 'danger');
         } else {
             isRunning = false;
-            acquisition.stopPhysioPlayback();
             clearInterval(sessionTimer);
             document.getElementById('btnStart').innerText = '▶ START SESSION';
             document.getElementById('btnStart').classList.replace('danger', 'primary');
+            
+            const canvasElement = document.getElementById('faceCanvas');
+            canvasElement.getContext('2d').clearRect(0, 0, canvasElement.width, canvasElement.height);
         }
     };
 
     document.getElementById('btnPause').onclick = () => {
-        if (isRunning) {
-            acquisition.stopPhysioPlayback();
-            isRunning = false;
-        } else if (sessionStartTime) {
-            acquisition.startPhysioPlayback();
-            isRunning = true;
-        }
+        isRunning = !isRunning;
     };
 
     document.getElementById('btnExport').onclick = () => {
         recorder.export();
     };
 
-    // Override alert updateUI
-    alertSys.updateUI = (state, score) => {
+    alertSys.updateUI = (state, score, calibTimeLeft) => {
         const topStatus = document.getElementById('topStatus');
-        if (state === 'alert') {
+        const hugeAlert = document.getElementById('hugeAlertBox');
+        
+        if (state === 'calibrating') {
+            topStatus.innerText = 'CALIBRATING ▼';
+            topStatus.style.color = '#a0aec0';
+            if (hugeAlert) {
+                hugeAlert.innerText = `CALIBRATING BASELINE... [${calibTimeLeft}s]`;
+                hugeAlert.style.backgroundColor = '#1f2937';
+                hugeAlert.style.color = '#00d4aa';
+                hugeAlert.style.boxShadow = 'none';
+            }
+        } else if (state === 'alert') {
             topStatus.innerText = 'NORMAL ▼';
             topStatus.style.color = '#00d4aa';
+            if (hugeAlert) {
+                hugeAlert.innerText = 'STATUS: NORMAL';
+                hugeAlert.style.backgroundColor = '#00d4aa';
+                hugeAlert.style.color = '#000';
+                hugeAlert.style.boxShadow = '0 0 15px rgba(0, 212, 170, 0.4)';
+            }
         } else if (state === 'mild') {
             topStatus.innerText = 'MILD FATIGUE ▼';
             topStatus.style.color = '#f5a623';
+            if (hugeAlert) {
+                hugeAlert.innerText = 'STATUS: MILD FATIGUE';
+                hugeAlert.style.backgroundColor = '#f5a623';
+                hugeAlert.style.color = '#000';
+                hugeAlert.style.boxShadow = '0 0 15px rgba(245, 166, 35, 0.4)';
+            }
         } else if (state === 'severe') {
             topStatus.innerText = 'SEVERE FATIGUE ▼';
             topStatus.style.color = '#e84040';
+            if (hugeAlert) {
+                hugeAlert.innerText = 'STATUS: SEVERE FATIGUE ⚠️';
+                hugeAlert.style.backgroundColor = '#e84040';
+                hugeAlert.style.color = '#fff';
+                hugeAlert.style.boxShadow = '0 0 25px rgba(232, 64, 64, 0.8)';
+            }
         }
     };
 }

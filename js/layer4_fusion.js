@@ -1,39 +1,23 @@
 class FusionEngine {
   constructor() {
-    this.baseline      = null;
-    this.calibrating   = true;
-    this.calibBuf      = [];
-    this.calibDuration = 30000; // 30 seconds
+    this.baseline = {
+      hr: {min: 50, max: 120},
+      rmssd: {min: 10, max: 80},
+      ear: {min: 0.1, max: 0.4},
+      perclos: {min: 0, max: 80}
+    };
+    this.calibrating   = false;
+    this.calibrationEnd= 0;
+    this.calibData     = { ear: [], hr: [] };
     this.prevScore     = 0;
     this.currentState  = 'alert';
   }
 
-  startCalibration(startTime) {
-    this.calibStart = startTime;
+  // [FIX 1]: 10-Second Smart Calibration
+  startCalibration(durationMs = 10000) {
     this.calibrating = true;
-    console.log('Calibration started — 30 seconds baseline');
-  }
-
-  updateCalibration(visual, physio, now) {
-    if (!this.calibrating) return;
-    this.calibBuf.push({ ...visual, ...physio });
-    
-    if (now - this.calibStart >= this.calibDuration) {
-      // Compute baseline min/max
-      this.baseline = {};
-      const keys = Object.keys(this.calibBuf[0]);
-      for (const k of keys) {
-        const vals = this.calibBuf.map(r => r[k]).filter(Number.isFinite);
-        if (vals.length > 0) {
-          this.baseline[k] = {
-            min: Math.min(...vals),
-            max: Math.max(...vals),
-          };
-        }
-      }
-      this.calibrating = false;
-      console.log('Calibration complete:', this.baseline);
-    }
+    this.calibrationEnd = Date.now() + durationMs;
+    this.calibData = { ear: [], hr: [] };
   }
 
   normalize(value, feature) {
@@ -55,15 +39,15 @@ class FusionEngine {
 
   computeFatigueScore(visual, physio) {
     const w = {
-      rmssd:    0.28, lf_hf:  0.18, hr_mean: 0.14,
-      sdnn:     0.11, pnn50:  0.09, eda:     0.08,
-      ear:      0.07, perclos:0.05,
+      rmssd:    0.20, hr_mean: 0.10, 
+      ear:      0.40, perclos: 0.10, mar: 0.20 
     };
     const vals = {
-      rmssd:   physio.rmssd,  lf_hf:  physio.lf_hf,
-      hr_mean: physio.hr,     sdnn:   physio.sdnn,
-      pnn50:   physio.pnn50,  eda:    physio.eda,
-      ear:     visual.ear,    perclos:visual.perclos,
+      rmssd:   physio.rmssd, 
+      hr_mean: physio.hr,    
+      ear:     visual.ear,    
+      perclos: visual.perclos,
+      mar:     visual.mar
     };
     
     let wSum = 0, score = 0;
@@ -78,18 +62,40 @@ class FusionEngine {
   }
 
   fuse(visual, physio, now) {
+    // Check if we are still calibrating
     if (this.calibrating) {
-      this.updateCalibration(visual, physio, now);
-      return { state: 'calibrating', score: 0, fused_vec: null };
+        const remaining = Math.ceil((this.calibrationEnd - Date.now()) / 1000);
+        if (remaining > 0) {
+            if (visual.ear > 0) this.calibData.ear.push(visual.ear);
+            if (physio.hr > 0) this.calibData.hr.push(physio.hr);
+            
+            return {
+                state: 'calibrating',
+                score: 0,
+                fused_vec: [],
+                physio_only: false,
+                timestamp: now,
+                calibTimeLeft: remaining
+            };
+        } else {
+            // Finish Calibration and Apply Unique Pilot Baseline
+            this.calibrating = false;
+            if (this.calibData.ear.length > 0) {
+                const avgEar = this.calibData.ear.reduce((a,b)=>a+b,0) / this.calibData.ear.length;
+                CONFIG.FEATURE_REFS.ear.alert_ref = avgEar;
+                CONFIG.FEATURE_REFS.ear.severe_ref = avgEar * 0.4; // severe fatigue is 40% of normal eye size
+            }
+            if (this.calibData.hr.length > 0) {
+                const avgHr = this.calibData.hr.reduce((a,b)=>a+b,0) / this.calibData.hr.length;
+                CONFIG.FEATURE_REFS.hr_mean.alert_ref = avgHr;
+                CONFIG.FEATURE_REFS.hr_mean.severe_ref = avgHr + 20; // +20 BPM for severe stress
+            }
+        }
     }
 
-    // Check visual SQI for fallback decision
     const usePhysioOnly = !visual.valid || visual.sqi < CONFIG.SQI_FALLBACK;
+    const rawScore = this.computeFatigueScore(usePhysioOnly ? {} : visual, physio);
     
-    const rawScore = this.computeFatigueScore(
-      usePhysioOnly ? {} : visual, physio);
-    
-    // Hysteresis: only change state if score moves past threshold + hysteresis
     const MILD   = CONFIG.FATIGUE_THRESHOLDS.mild;
     const SEVERE = CONFIG.FATIGUE_THRESHOLDS.severe;
     const HYST   = CONFIG.HYSTERESIS;
@@ -107,7 +113,6 @@ class FusionEngine {
     this.currentState = newState;
     this.prevScore    = rawScore;
 
-    // Fused 13-dim vector
     const fused_vec = [
       visual.ear       || 0.30,
       visual.perclos   || 10,
@@ -115,13 +120,7 @@ class FusionEngine {
       visual.blink_dur || 180,
       visual.mar       || 0.18,
       visual.head_pitch|| 2,
-      physio.hr,
-      physio.rmssd,
-      physio.sdnn,
-      physio.pnn50,
-      physio.lf_hf,
-      physio.eda,
-      physio.eda_slope || 0,
+      physio.hr, physio.rmssd, 0, 0, 0, 0, 0
     ];
 
     return {
